@@ -5,8 +5,6 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
-from asgiref.sync import async_to_sync, sync_to_async
-
 from django.core.signals import (
   request_finished, request_started,
 )
