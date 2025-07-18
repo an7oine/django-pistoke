@@ -280,11 +280,19 @@ class WebsocketAliprotokolla(WebsocketProtokolla):
           )
         )
       # Hyväksytään WS-yhteyspyyntö valittua protokollaa käyttäen.
-      await request.send({
-        **self.lahteva_kattely,
-        'subprotocol': hyvaksytty_protokolla,
-      })
-      request.protokolla = hyvaksytty_protokolla
+      try:
+        await request.send({
+          **self.lahteva_kattely,
+          'subprotocol': hyvaksytty_protokolla,
+        })
+      except RuntimeError:
+        # Tämä nousee `websockets_impl`-toteutuksessa silloin, kun uusi pyyntö
+        # vastaanotetaan samaan aikaan, kun Websocket-palvelinta ollaan
+        # ajamassa alas. Ohitetaan poikkeus ja peruutetaan pyynnön käsittely.
+        raise asyncio.CancelledError from None
+      finally:
+        # Tulkitaan protokolla hyväksytyksi myös poikkeustilanteessa.
+        request.protokolla = hyvaksytty_protokolla
 
     else:
       # Näkymä ei määrittele protokollaa; hyväksytään pyyntö.
