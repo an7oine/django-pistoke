@@ -1,22 +1,23 @@
 [build-system]
-requires = ["git-versiointi>=1.7b1", "setuptools>=69"]
+requires = ["git-versiointi>=1.7c4", "setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "django-pistoke"
-description = "Django-Websocket-laajennos"
-readme = "README.md"
 authors = [
   {name = "Antti Hautaniemi", email = "antti.hautaniemi@me.com"},
 ]
-license = {file = "Oikeudet.txt"}
-requires-python = ">= 3.8"
-dynamic = ["version"]
 dependencies = [
   "asgiref>=3.6.0",
   "django>=3.2",
   "python-mmaare",
 ]
+description = "Django-Websocket-laajennos"
+dynamic = ["version"]
+license = "MIT"
+license-files = ["Oikeudet.txt"]
+name = "django-pistoke"
+readme = "README.md"
+requires-python = ">= 3.9"
 
 [project.optional-dependencies]
 runserver = ["uvicorn[standard]"]
