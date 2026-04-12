@@ -1,16 +1,15 @@
-# -*- coding: utf-8 -*-
-
 import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+import threading
+import time
 from urllib.parse import urlparse
 
-from django.core.signals import (
-  request_finished, request_started,
-)
+from django.core.asgi import get_asgi_application
+from django.core.signals import request_started
 from django.db import close_old_connections
 from django.test.client import AsyncClient
-from django.test.testcases import SimpleTestCase
+from django.test.testcases import LiveServerTestCase, SimpleTestCase
 from django.utils.functional import classproperty
 
 from pistoke.kasittelija import WebsocketKasittelija
@@ -360,3 +359,112 @@ class WebsocketTesti(SimpleTestCase):
     # def async_client_class
 
   # class WebsocketTesti
+
+
+class WebsocketLiveServerTestCase(LiveServerTestCase):
+
+  class server_thread_class(LiveServerTestCase.server_thread_class):
+
+    class Kasittelija:
+      ''' Käsittele tulevat ASGI-pyynnöt oikean käsittelijän läpi. '''
+      from django.contrib.staticfiles.handlers import StaticFilesHandlerMixin
+      from django.core.handlers.asgi import ASGIHandler
+
+      class static_handler(StaticFilesHandlerMixin, ASGIHandler):
+        ''' Vrt. staticfiles.handlers.ASGIStaticFilesHandler '''
+
+        def __init__(self):
+          # pylint: disable=super-init-not-called
+          # Ei kutsuta `ASGIHandler.__init__`-metodia,
+          # joka lataa välikkeet (middleware); niitä ei tarvita.
+          self.base_url = urlparse(self.get_base_url())
+          # def __init__
+
+        def serve(self, request):
+          # Kielletään staattisten tiedostojen paikallinen välimuisti.
+          from django.utils.cache import add_never_cache_headers
+          tulos = super().serve(request)
+          add_never_cache_headers(tulos)
+          return tulos
+          # def serve
+
+        # class static_handler
+
+      def __init__(self, django, websocket, static: bool = False):
+        ''' Alusta tyyppikohtaiset käsittelijät. '''
+        self.django = django
+        self.websocket = websocket
+        self.static = self.static_handler() if static else None
+        # def __init__
+
+      async def __call__(self, scope, receive, send):
+        ''' Välitä pyyntö oikealle käsittelijälle otsaketietojen mukaan. '''
+        # pylint: disable=not-callable, protected-access
+        if scope['type'] == 'http':
+          if self.static and self.static._should_handle(scope['path']):
+            return await self.static(scope, receive, send)
+          else:
+            return await self.django(scope, receive, send)
+        elif scope['type'] == 'websocket':
+          return await self.websocket(scope, receive, send)
+        else:
+          raise ValueError(f'tuntematon pyyntö: {scope["type"]}')
+        # async def __call__
+
+      # class Kasittelija
+
+    def run(self):
+      try:
+        import uvicorn
+      except ImportError as exc:
+        self.error = RuntimeError(
+          'Uvicorn-paketti vaaditaan: pip install uvicorn'
+        )
+        self.is_ready.set()
+        return
+
+      config = uvicorn.Config(
+        self.Kasittelija(
+          get_asgi_application(),
+          WebsocketKasittelija(),
+
+          # Käytetään static-käsittelijää silloin, kun se poikkeaa vakioarvosta
+          # (käytännössä StaticLiveServerTestCase).
+          self.static_handler is not LiveServerTestCase.static_handler,
+        ),
+        host=self.host,
+        port=self.port,
+        log_level='critical',
+        workers=4,
+      )
+      self.uvicorn = uvicorn.Server(config=config)
+      self.thread = threading.Thread(target=self.uvicorn.run)
+      self.thread.start()
+
+      if not self.port:
+        for __ in range(10):
+          for server in getattr(self.uvicorn, 'servers', ()):
+            self.port = server.sockets[0].getsockname()[1]
+            break
+          else:
+            time.sleep(0.01)
+            continue
+          break
+        else:
+          self.error = RuntimeError('Uvicorn-palvelin ei käynnistynyt!')
+        # if not self.port
+
+      self.is_ready.set()
+      # def run
+
+    def terminate(self):
+      if hasattr(self, 'uvicorn'):
+        self.uvicorn.should_exit = True
+      if hasattr(self, 'thread'):
+        self.thread.join()
+      self.join()
+      # def terminate
+
+    # class server_thread_class
+
+  # class WebsocketLiveServerTestCase

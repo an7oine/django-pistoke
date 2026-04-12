@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
 
+import sys
+
 from unittest.mock import MagicMock, patch
 
 from django.core.management.base import CommandError
@@ -21,11 +23,13 @@ class Runserver(SimpleTestCase):
   @patch('django.core.management.commands.runserver.Command.check_migrations', lambda self: None)
   def testaa_runserver_asgi_ei_uvicornia(self):
     ''' Nostaako `runserver --asgi` poikkeuksen ilman Uvicorn-asennusta? '''
+    sys.modules['uvicorn'] = None
     with self.assertRaises(
       CommandError,
       msg='komento `manage.py runserver --asgi` ei nosta poikkeusta'
     ) as konteksti:
       call_command('runserver', '--asgi')
+    sys.modules.pop('uvicorn')
     self.assertIn(
       'pip install uvicorn',
       str(konteksti.exception),
