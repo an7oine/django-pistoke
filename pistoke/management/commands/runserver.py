@@ -284,8 +284,8 @@ class Command(_Command):
         'ASGI-palvelimen ajaminen edellyttää `uvicorn`-paketin käyttöä.'
         ' Asenna se komennolla `pip install uvicorn`.'
       )
-    uvicorn.run(
-      asgi_handler,
+    args = (asgi_handler, )
+    kwargs = dict(
       host=addr,
       port=port,
       log_level={
@@ -312,7 +312,21 @@ class Command(_Command):
       } if options['ssl_keyfile'] and options['ssl_certfile'] else {}),
       workers=options['workers'],
     )
-    # def run
+
+    try:
+      if options['verbosity'] == 'trace' or options['verbosity'] >= 3:
+        self.stderr.write('\n'.join((
+          '',
+          'uvicorn.run(',
+          '\n'.join(f'  {arvo!r},' for arvo in args),
+          '\n'.join(f'  {avain}={arvo!r},' for avain, arvo in kwargs.items()),
+          ')',
+        )), self.style.SUCCESS)
+    except TypeError:
+      pass
+
+    uvicorn.run(*args, **kwargs)
+    # def asgi_run
 
   def run(self, **options):
     if options.get('asgi', False) and options['use_reloader']:
