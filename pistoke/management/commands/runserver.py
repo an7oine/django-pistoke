@@ -3,6 +3,10 @@
 # pylint: disable=invalid-name
 # pylint: disable=ungrouped-imports
 
+import os
+from pathlib import Path
+import re
+from typing import Optional
 from urllib.parse import urlparse
 
 from django.conf import settings
@@ -148,6 +152,132 @@ class Command(_Command):
     )
     # def add_arguments
 
+  def reload_excludes(self, juuri: Optional[str | Path] = None) -> set[str]:
+    '''
+    Ohitettavat tiedostot watchfiles-uudelleenlatauksen kannalta: mm.
+    työhakemiston ja sen alipakettien `.gitignore`-tiedostojen ohitukset.
+    '''
+    # Oletuksena ohitettavat tiedostot.
+    ohitukset: set[str] = {
+      '.*', '.py[cod]*', '.sw.*', '~*', '*/__pycache__/*',
+    }
+
+    # Hakemistonimet, joihin os.walk ei laskeudu.
+    karsittavat: set[str] = {
+      '__pycache__', 'node_modules', 'venv', 'build', 'dist', 'htmlcov',
+    }
+
+    # Seurataan läpikäytyjä hakemistoja (laite, inode) -parina.
+    nahdyt: set[tuple[int, int]] = set()
+    juuripolku: Path = Path.cwd() if juuri is None else Path(juuri)
+
+    # Käydään läpi joko työhakemisto tai annettu polku.
+    for polku_str, hakemistot, tiedostot in os.walk(
+      juuripolku,
+      followlinks=True
+    ):
+      try:
+        st: os.stat_result = os.stat(polku_str)
+      except OSError:
+        # Kielletään os.walkia laskeutumasta tähän hakemistoon.
+        hakemistot[:] = []
+        continue
+      avain: tuple[int, int] = (st.st_dev, st.st_ino)
+      if avain in nahdyt:
+        hakemistot[:] = []
+        continue
+      nahdyt.add(avain)
+
+      hakemisto: Path = Path(polku_str)
+      ohitetut_alihakemistot: set[str] = set()
+
+      # Ohitetaan `.git`-hakemistot suoraan polun perusteella.
+      if '.git' in hakemistot:
+        ohitukset.add(str((hakemisto / '.git').resolve()))
+
+      if '.gitignore' in tiedostot:
+        try:
+          rivit: list[str] = (hakemisto / '.gitignore').read_text(
+            encoding='utf-8', errors='ignore'
+          ).splitlines()
+        except OSError:
+          rivit = []
+
+        for rivi in rivit:
+          # Käy läpi kukin epätyhjä .gitignore-rivi.
+          rivi = rivi.strip()
+          if not rivi or rivi.startswith('#') or rivi.startswith('!'):
+            continue
+          kuvio: str = re.sub(r'\\(.)', r'\1', rivi)
+          vain_hakemisto: bool = kuvio.endswith('/')
+          kuvio = kuvio.strip('/')
+          # Poistetaan alun `**/`-etuliitteet: `Path.match()` täsmää jo
+          # kaikilla syvyyksillä ilman niitä, ja `**`-kuviot saisivat
+          # Uvicornin `resolve_reload_patterns`-funktion käymään koko
+          # työhakemiston rekursiivisesti läpi jokaiselle kuviolle.
+          while kuvio.startswith('**/'):
+            kuvio = kuvio[3:]
+          if not kuvio or '**' in kuvio:
+            continue
+
+          # Alihakemiston `.gitignore`-rivi `*` (esim. välimuistihakemisto)
+          # tarkoittaa kyseisen hakemiston ohittamista, ei kaikkien
+          # tiedostojen ohittamista koko projektissa.
+          if kuvio == '*':
+            if hakemisto != juuripolku:
+              ohitukset.add(str(hakemisto.resolve()))
+              hakemistot[:] = []
+            continue
+
+          # Olemassa olevat ohitetut hakemistot lisätään resolvoituina
+          # absoluuttisina polkuina (Uvicorn resolvoi myös `reload_dirs`-
+          # hakemistot), jotta `FileFilter` siirtää ne `exclude_dirs`-
+          # listaan ja ohittaa ne kaikilla syvyyksillä ilman hidasta
+          # `*/hakemisto/*`-globbausta.
+          loytyi_hakemisto: bool = False
+          if any(merkki in kuvio for merkki in '*?['):
+            try:
+              osumat: list[Path] = list(hakemisto.glob(kuvio))
+            except OSError:
+              osumat = []
+            for osuma in osumat:
+              try:
+                if osuma.is_dir():
+                  loytyi_hakemisto = True
+                  ohitukset.add(str(osuma.resolve()))
+                  if osuma.parent == hakemisto:
+                    ohitetut_alihakemistot.add(osuma.name)
+              except OSError:
+                pass
+          else:
+            try:
+              if (ehdokas := hakemisto / kuvio).is_dir():
+                loytyi_hakemisto = True
+                ohitukset.add(str(ehdokas.resolve()))
+                if '/' not in kuvio:
+                  ohitetut_alihakemistot.add(kuvio)
+            except OSError:
+              pass
+
+          if not vain_hakemisto and not loytyi_hakemisto:
+            ohitukset.add(kuvio)
+          # for rivi in rivit
+        # if '.gitignore' in tiedostot
+
+      # Kielletään os.walkia laskeutumasta piilotettuihin (esim. `.git`,
+      # `.tox`, `.pytest_cache`), karsittuihin tai ohitettuihin hakemistoihin.
+      hakemistot[:] = [
+        h for h in hakemistot
+        if not h.startswith('.')
+        and h not in karsittavat
+        and h not in ohitetut_alihakemistot
+        and not h.endswith('.egg-info')
+      ]
+      # for polku_str, hakemistot, tiedostot in os.walk
+
+    return ohitukset
+    # def reload_excludes
+
   def asgi_run(self, addr, port, asgi_handler, **options):
     if uvicorn is None:
       raise CommandError(
@@ -168,7 +298,9 @@ class Command(_Command):
       }.get(options['verbosity'], options['verbosity'] or 'info'),
       reload=options['use_reloader'],
       reload_includes=['*'],
-      reload_excludes=['*/.git/*'],
+      reload_excludes=(
+        list(self.reload_excludes()) if options['use_reloader'] else []
+      ),
       **(
         {'use_colors': True} if options['force_color']
         else {'use_colors': False} if options['no_color']
